@@ -1,6 +1,6 @@
 {
 	"name": "outline-level-fold",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"description": "Fold and unfold the active note's outline to a chosen depth.",
 	"main": "main.js",
 	"scripts": {
@@ -12,8 +12,9 @@
 	"license": "MIT",
 	"devDependencies": {
 		"@codemirror/language": "^6.0.0",
+		"@codemirror/state": "^6.0.0",
+		"@codemirror/view": "^6.0.0",
 		"@types/node": "^20.0.0",
-		"builtin-modules": "3.3.0",
 		"esbuild": "0.21.5",
 		"obsidian": "latest",
 		"tslib": "2.6.3",
