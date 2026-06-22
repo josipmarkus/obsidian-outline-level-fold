@@ -2,12 +2,6 @@
 
 An Obsidian plugin that folds and unfolds the active note's outline to a chosen depth — "fold to level 1, 2, 3 …" the way OmniOutliner, Workflowy, and Dynalist do. Obsidian's core folding is otherwise all-or-nothing plus a per-node toggle; this plugin fills the gap so you can move through large nested outlines fast.
 
-## Installation
-
-**Install from Obsidian:** Once the plugin is in the Community plugins store, open Settings → Community plugins → Browse, search for "Outline Level Fold", then select Install and Enable.
-
-**Manual install:** Before the plugin is accepted, download `main.js` and `manifest.json` from the [latest release](https://github.com/josipmarkus/obsidian-outline-level-fold/releases), copy them into `YourVault/.obsidian/plugins/outline-level-fold/`, then enable the plugin under Settings → Community plugins.
-
 ## Commands
 
 Seven commands, all bindable to hotkeys under **Settings → Hotkeys** (search "Outline Level Fold"):
