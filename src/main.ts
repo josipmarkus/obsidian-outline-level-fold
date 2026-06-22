@@ -1,5 +1,5 @@
 /**
- * Outline Level Fold — Obsidian plugin v0.2.5.
+ * Outline Level Fold — Obsidian plugin v0.3.1.
  *
  * Registers hotkey-bindable commands to fold and unfold the active
  * note's outline to a chosen depth:
@@ -8,11 +8,20 @@
  *     outline levels 1..N stay visible and everything deeper collapses.
  *   - "Unfold all (show every level)" — expand the entire outline.
  *
- * A status-bar item shows the current outline fold depth — "Outline: L2"
- * when folded to a level (the deepest level still visible), or "Outline:
- * All" when fully expanded — computed live from the editor's fold state,
- * so it tracks manual gutter folds too. It clears only when the note has
- * no outline structure or no Markdown editor is active.
+ * Selection-aware (FR-6..FR-8): with a non-empty selection a command acts
+ * only on the selected lines and leaves folds elsewhere untouched; within a
+ * selection, depth is the rank of each line's leading indentation, so a
+ * portion of an outline folds at a level relative to the selection. Fenced
+ * code blocks are skipped in both modes — Obsidian does not render folds
+ * inside a code block — and a fold the plugin does not own (a hand-folded
+ * code block) is preserved.
+ *
+ * A status-bar item shows the current outline fold state — "Outline: L2"
+ * when the note is uniformly folded to a level (the deepest level still
+ * visible), "Outline: Mixed" when folds are uneven (a scoped or partial
+ * fold), or "Outline: All" when fully expanded — computed live from the
+ * editor's fold state, so it tracks manual gutter folds too. It clears only
+ * when the note has no outline structure or no Markdown editor is active.
  *
  * What "outline level" means (FR-3): a list item's indentation level is
  * its depth (a top-level bullet is depth 1), and a heading's level (the
@@ -109,21 +118,22 @@ function outlineDepth(text: string, tabWidth: number): number {
 }
 
 /**
- * Parse a note (as an array of line strings) into its ordered list of
- * structural outline nodes. Lines inside fenced code blocks (``` or ~~~)
- * are skipped so a `#` comment or a `- ` line inside code is never read
- * as outline structure.
+ * Flag each line as inside or outside a fenced code block. A line that opens
+ * or closes a fence (``` or ~~~) is itself flagged, so a fold whose header
+ * sits on a code block's opening fence is recognized as a code-block fold.
+ * Nesting is not modeled — a fence of the same character closes the block —
+ * which matches the simple cases this plugin meets.
  */
-function parseOutlineNodes(lines: string[], tabWidth: number): OutlineNode[] {
-	const nodes: OutlineNode[] = [];
+function fencedLineFlags(lines: string[]): boolean[] {
+	const flags = new Array<boolean>(lines.length).fill(false);
 	let inFence = false;
 	let fenceChar = "";
 
 	for (let i = 0; i < lines.length; i++) {
-		const text = lines[i];
-		const fence = /^\s*(`{3,}|~{3,})/.exec(text);
+		const fence = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
 		if (fence) {
 			const ch = fence[1][0];
+			flags[i] = true; // the fence delimiter line counts as code
 			if (!inFence) {
 				inFence = true;
 				fenceChar = ch;
@@ -133,13 +143,77 @@ function parseOutlineNodes(lines: string[], tabWidth: number): OutlineNode[] {
 			}
 			continue;
 		}
-		if (inFence) continue;
+		flags[i] = inFence;
+	}
 
-		const depth = outlineDepth(text, tabWidth);
+	return flags;
+}
+
+/**
+ * Parse the whole note into its ordered list of structural outline nodes
+ * (FR-3). Lines inside fenced code blocks are skipped so a `#` comment or a
+ * `- ` line inside code is never read as outline structure.
+ */
+function parseOutlineNodes(lines: string[], tabWidth: number): OutlineNode[] {
+	const fenced = fencedLineFlags(lines);
+	const nodes: OutlineNode[] = [];
+
+	for (let i = 0; i < lines.length; i++) {
+		if (fenced[i]) continue;
+		const depth = outlineDepth(lines[i], tabWidth);
 		if (depth > 0) nodes.push({ line: i + 1, depth });
 	}
 
 	return nodes;
+}
+
+/**
+ * Parse a selection's lines into structural nodes by leading indentation
+ * (FR-7). Every non-blank, non-code line is a node. Fenced code blocks are
+ * skipped: Obsidian does not render folds inside a code block, and skipping
+ * them also keeps a code block caught inside a wider selection from skewing
+ * the indentation ranking of the real outline around it. `fenced` is aligned
+ * to `lines` and carries the whole-document fence state, so a fence opened
+ * above the selection is still respected.
+ *
+ * Depth is the rank of a line's indentation among the distinct indentation
+ * widths present: the shallowest indentation in the selection is depth 1, the
+ * next-wider is depth 2, and so on. Ranking — rather than dividing the column
+ * count by the tab width — makes any consistent indent unit (two spaces, four
+ * spaces, a tab) fold cleanly, and keeps depth relative to the selection.
+ *
+ * `startLine` is the 1-based document line number of `lines[0]`, so returned
+ * node line numbers are absolute document lines.
+ */
+function parseIndentNodes(
+	lines: string[],
+	startLine: number,
+	tabWidth: number,
+	fenced: boolean[],
+): OutlineNode[] {
+	const measured: Array<{ line: number; columns: number }> = [];
+
+	for (let i = 0; i < lines.length; i++) {
+		if (fenced[i]) continue; // code-block lines are not foldable here
+		const text = lines[i];
+		if (text.trim() === "") continue; // blank lines are not nodes
+
+		let columns = 0;
+		for (const ch of text) {
+			if (ch === "\t") columns += tabWidth - (columns % tabWidth);
+			else if (ch === " ") columns += 1;
+			else break; // first non-whitespace ends the indentation
+		}
+		measured.push({ line: startLine + i, columns });
+	}
+
+	const widths = [...new Set(measured.map((m) => m.columns))].sort(
+		(a, b) => a - b,
+	);
+	const rank = new Map<number, number>();
+	widths.forEach((w, index) => rank.set(w, index + 1));
+
+	return measured.map((m) => ({ line: m.line, depth: rank.get(m.columns)! }));
 }
 
 /**
@@ -270,9 +344,26 @@ export default class OutlineLevelFoldPlugin extends Plugin {
 	}
 
 	/**
-	 * Fold the active note so outline levels 1..`level` stay visible and
-	 * everything deeper collapses. No-op (never throws) when there is
-	 * nothing to act on or no foldable structure (FR-5).
+	 * The 1-based line range the current selection covers, or null when the
+	 * selection is empty. Switches every command between whole-note and
+	 * selection-scoped behavior (FR-6).
+	 */
+	private selectionScope(
+		view: EditorView,
+	): { fromLine: number; toLine: number } | null {
+		const sel = view.state.selection.main;
+		if (sel.empty) return null;
+		const fromLine = view.state.doc.lineAt(sel.from).number;
+		const toLine = view.state.doc.lineAt(sel.to).number;
+		return { fromLine, toLine };
+	}
+
+	/**
+	 * Fold so outline levels 1..`level` stay visible and everything deeper
+	 * collapses. With a selection, acts only on the selected lines using
+	 * indentation depth (FR-6, FR-7); otherwise acts on the whole note using
+	 * list-and-heading depth. Releases only the folds it owns (FR-8). No-op,
+	 * never throws, when there is nothing to act on (FR-5).
 	 */
 	private foldToLevel(level: number): void {
 		try {
@@ -284,65 +375,127 @@ export default class OutlineLevelFoldPlugin extends Plugin {
 			const lines: string[] = [];
 			for (let i = 1; i <= lineCount; i++) lines.push(state.doc.line(i).text);
 
-			const nodes = parseOutlineNodes(lines, this.getTabWidth());
-			const targets = selectFoldTargets(nodes, lineCount, level);
+			const tabWidth = this.getTabWidth();
+			const fenced = fencedLineFlags(lines);
+			const scope = this.selectionScope(view);
+
+			let nodes: OutlineNode[];
+			let boundLine: number;
+			let useNativeRanges: boolean;
+			let shouldUnfold: (from: number) => boolean;
+
+			if (scope) {
+				const slice = lines.slice(scope.fromLine - 1, scope.toLine);
+				const sliceFenced = fenced.slice(scope.fromLine - 1, scope.toLine);
+				nodes = parseIndentNodes(slice, scope.fromLine, tabWidth, sliceFenced);
+				boundLine = scope.toLine;
+				useNativeRanges = false; // structural ranges stay inside the selection
+				shouldUnfold = (from) => {
+					const lineNo = state.doc.lineAt(from).number;
+					return lineNo >= scope.fromLine && lineNo <= scope.toLine;
+				};
+			} else {
+				nodes = parseOutlineNodes(lines, tabWidth);
+				boundLine = lineCount;
+				useNativeRanges = true; // match gutter folds where the note allows
+				shouldUnfold = (from) => !fenced[state.doc.lineAt(from).number - 1];
+			}
+
+			const targets = selectFoldTargets(nodes, boundLine, level);
 
 			const folds: FoldRange[] = [];
 			for (const target of targets) {
-				const range = this.foldRangeFor(view, target.headerLine, target.endLine);
+				const range = this.foldRangeFor(
+					view,
+					target.headerLine,
+					target.endLine,
+					useNativeRanges,
+				);
 				if (range) folds.push(range);
 			}
 
-			this.applyFolds(view, folds);
+			this.applyFolds(view, folds, shouldUnfold);
 		} catch {
 			// Degrade gracefully — never surface a fold error to the user.
 		}
 	}
 
-	/** Expand the entire outline (FR-2). No-op when nothing is folded. */
+	/**
+	 * Expand the outline (FR-2). With a selection, unfolds only within it;
+	 * otherwise unfolds the note's outline folds while leaving hand-folded
+	 * code blocks intact (FR-8). No-op when nothing in scope is folded.
+	 */
 	private unfoldEverything(): void {
 		try {
 			const view = this.getEditorView();
 			if (!view) return;
-			this.applyFolds(view, []);
+
+			const state = view.state;
+			const scope = this.selectionScope(view);
+
+			let shouldUnfold: (from: number) => boolean;
+			if (scope) {
+				shouldUnfold = (from) => {
+					const lineNo = state.doc.lineAt(from).number;
+					return lineNo >= scope.fromLine && lineNo <= scope.toLine;
+				};
+			} else {
+				const lineCount = state.doc.lines;
+				const lines: string[] = [];
+				for (let i = 1; i <= lineCount; i++) lines.push(state.doc.line(i).text);
+				const fenced = fencedLineFlags(lines);
+				shouldUnfold = (from) => !fenced[state.doc.lineAt(from).number - 1];
+			}
+
+			this.applyFolds(view, [], shouldUnfold);
 		} catch {
 			// Degrade gracefully.
 		}
 	}
 
 	/**
-	 * Resolve the CodeMirror fold range for a node. Prefers Obsidian's own
-	 * fold service (`foldable`) so the collapse matches a gutter-triangle
-	 * fold exactly; falls back to a structural range from the end of the
-	 * header line to the end of the node's block when the service returns
-	 * nothing (e.g. the relevant core fold setting is off).
+	 * Resolve the CodeMirror fold range for a node. When `useNative` is set,
+	 * prefers Obsidian's own fold service (`foldable`) so the collapse matches
+	 * a gutter-triangle fold exactly; otherwise — and whenever the service
+	 * returns nothing — falls back to a structural range from the end of the
+	 * header line to the end of the node's block. Selection-scoped folds pass
+	 * `useNative` false so a range never spills past the selection.
 	 */
 	private foldRangeFor(
 		view: EditorView,
 		headerLine: number,
 		endLine: number,
+		useNative: boolean,
 	): FoldRange | null {
 		const state = view.state;
 		const header = state.doc.line(headerLine);
 
-		const native = foldable(state, header.from, header.to);
-		if (native && native.to > native.from) return native;
+		if (useNative) {
+			const native = foldable(state, header.from, header.to);
+			if (native && native.to > native.from) return native;
+		}
 
 		const end = state.doc.line(endLine);
 		return end.to > header.to ? { from: header.to, to: end.to } : null;
 	}
 
 	/**
-	 * Replace the editor's current fold state with `folds`: unfold every
-	 * currently-folded range, then fold each requested range, in a single
-	 * transaction. Passing an empty `folds` array simply unfolds all.
+	 * Apply `folds` in a single transaction: first release every currently
+	 * folded range for which `shouldUnfold` returns true — the plugin's own
+	 * in-scope folds — then fold each requested range. Ranges the predicate
+	 * rejects are left untouched (FR-8). An empty `folds` array simply unfolds
+	 * the in-scope ranges.
 	 */
-	private applyFolds(view: EditorView, folds: FoldRange[]): void {
+	private applyFolds(
+		view: EditorView,
+		folds: FoldRange[],
+		shouldUnfold: (from: number, to: number) => boolean,
+	): void {
 		const effects: StateEffect<{ from: number; to: number }>[] = [];
 
 		const docLength = view.state.doc.length;
 		foldedRanges(view.state).between(0, docLength, (from, to) => {
-			effects.push(unfoldEffect.of({ from, to }));
+			if (shouldUnfold(from, to)) effects.push(unfoldEffect.of({ from, to }));
 		});
 
 		for (const range of folds) effects.push(foldEffect.of(range));
@@ -370,23 +523,27 @@ export default class OutlineLevelFoldPlugin extends Plugin {
 				this.statusBarEl.setText(""); // no outline structure to report
 				return;
 			}
-			this.statusBarEl.setText(
-				summary.folded ? `Outline: L${summary.deepest}` : "Outline: All",
-			);
+			if (!summary.folded) {
+				this.statusBarEl.setText("Outline: All");
+			} else if (summary.mixed) {
+				this.statusBarEl.setText("Outline: Mixed");
+			} else {
+				this.statusBarEl.setText(`Outline: L${summary.deepest}`);
+			}
 		} catch {
 			this.statusBarEl.setText("");
 		}
 	}
 
 	/**
-	 * Summarize the active editor's fold state: whether anything is folded
-	 * and the deepest outline level still visible. Returns null when the
-	 * note has no outline structure. A node counts as hidden when its line
-	 * start falls inside a folded range.
+	 * Summarize the active editor's fold state: whether anything is folded,
+	 * whether the fold is uneven (Mixed), and the deepest outline level still
+	 * visible. Returns null when the note has no outline structure. A node
+	 * counts as hidden when its line start falls inside a folded range.
 	 */
 	private outlineFoldState(
 		view: EditorView,
-	): { folded: boolean; deepest: number } | null {
+	): { folded: boolean; mixed: boolean; deepest: number } | null {
 		const editorState = view.state;
 		const lineCount = editorState.doc.lines;
 		const lines: string[] = [];
@@ -400,12 +557,22 @@ export default class OutlineLevelFoldPlugin extends Plugin {
 			ranges.push({ from, to });
 		});
 
-		let deepest = 0;
-		for (const node of nodes) {
+		const hidden = nodes.map((node) => {
 			const lineFrom = editorState.doc.line(node.line).from;
-			const hidden = ranges.some((r) => lineFrom > r.from && lineFrom <= r.to);
-			if (!hidden) deepest = Math.max(deepest, node.depth);
-		}
-		return { folded: ranges.length > 0, deepest };
+			return ranges.some((r) => lineFrom > r.from && lineFrom <= r.to);
+		});
+
+		let deepest = 0;
+		nodes.forEach((node, i) => {
+			if (!hidden[i]) deepest = Math.max(deepest, node.depth);
+		});
+
+		// The fold is "uniform" — equivalent to a whole-note fold to `deepest`
+		// — only when every hidden node sits deeper than the deepest visible
+		// one. A scoped or uneven fold hides a node at or above that depth and
+		// reads as Mixed.
+		const uniform = nodes.every((node, i) => !hidden[i] || node.depth > deepest);
+		const folded = ranges.length > 0;
+		return { folded, mixed: folded && !uniform, deepest };
 	}
 }

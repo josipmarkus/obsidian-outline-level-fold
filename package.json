@@ -1,6 +1,6 @@
 {
 	"name": "outline-level-fold",
-	"version": "0.2.5",
+	"version": "0.3.1",
 	"description": "Fold and unfold the active note's outline to a chosen depth.",
 	"main": "main.js",
 	"scripts": {

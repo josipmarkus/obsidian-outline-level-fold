@@ -19,6 +19,12 @@ Seven commands, all bindable to hotkeys under **Settings → Hotkeys** (search "
 
 Each "Fold to level N" command is **absolute, not a toggle** — it always lands on the same view regardless of the current fold state, so a hotkey per level lets you jump straight between depths.
 
+## Folding a selection
+
+With text selected, the same commands act only on the selected lines instead of the whole note — so you can fold one branch or a portion of an outline and leave the rest untouched. Inside a selection, levels are relative to what you selected: the shallowest selected line is level 1, so "Fold to level 2" shows the top two tiers of the selection.
+
+This works on any space- or tab-indented outline. It does **not** work inside fenced code blocks — Obsidian doesn't render folds inside a code block — so a directory tree written in a code block can't be folded this way.
+
 ## Hotkeys
 
 Recommended scheme:
@@ -32,7 +38,8 @@ Recommended scheme:
 
 A status-bar item (bottom edge of the window) shows the current outline fold depth:
 
-- **`Outline: L2`:** Folded to a level; `2` is the deepest level still visible.
+- **`Outline: L2`:** Uniformly folded to a level; `2` is the deepest level still visible.
+- **`Outline: Mixed`:** Folds are present but uneven — a scoped or partial fold left different parts at different depths.
 - **`Outline: All`:** Fully expanded, nothing folded.
 
 It is computed live from the editor's fold state, so it also reflects folds you make by hand with the gutter triangles. It clears in reading mode and on notes with no outline structure.

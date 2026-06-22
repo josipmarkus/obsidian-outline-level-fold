@@ -1,7 +1,7 @@
 {
 	"id": "outline-level-fold",
 	"name": "Outline Level Fold",
-	"version": "0.2.5",
+	"version": "0.3.1",
 	"minAppVersion": "1.5.0",
 	"description": "Fold and unfold the active note's outline to a chosen depth (levels 1-6) with hotkey-bindable commands.",
 	"author": "Josip Markus",
