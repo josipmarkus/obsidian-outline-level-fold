@@ -118,11 +118,17 @@ function outlineDepth(text: string, tabWidth: number): number {
 }
 
 /**
- * Flag each line as inside or outside a fenced code block. A line that opens
- * or closes a fence (``` or ~~~) is itself flagged, so a fold whose header
+ * Flag each line as inside or outside a fenced code block. A bare fence
+ * delimiter line (``` or ~~~) is itself flagged, so a fold whose header
  * sits on a code block's opening fence is recognized as a code-block fold.
  * Nesting is not modeled — a fence of the same character closes the block —
  * which matches the simple cases this plugin meets.
+ *
+ * A fence may open as the content of a list item (`- ```js`), which
+ * CommonMark allows. Such a line stays unflagged: the bullet is a real
+ * outline node, and only the code it introduces is excluded. A closing
+ * fence must be a delimiter alone on its line (per CommonMark, no info
+ * string), so a fence-opening line inside a code block never closes it.
  */
 function fencedLineFlags(lines: string[]): boolean[] {
 	const flags = new Array<boolean>(lines.length).fill(false);
@@ -130,20 +136,24 @@ function fencedLineFlags(lines: string[]): boolean[] {
 	let fenceChar = "";
 
 	for (let i = 0; i < lines.length; i++) {
-		const fence = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
-		if (fence) {
-			const ch = fence[1][0];
-			flags[i] = true; // the fence delimiter line counts as code
-			if (!inFence) {
-				inFence = true;
-				fenceChar = ch;
-			} else if (ch === fenceChar) {
+		if (inFence) {
+			flags[i] = true;
+			const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+			if (close && close[1][0] === fenceChar) {
 				inFence = false;
 				fenceChar = "";
 			}
 			continue;
 		}
-		flags[i] = inFence;
+
+		const open = /^[ \t]*((?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/.exec(
+			lines[i],
+		);
+		if (open) {
+			flags[i] = !open[1]; // a list-item fence keeps its line as a node
+			inFence = true;
+			fenceChar = open[2][0];
+		}
 	}
 
 	return flags;
